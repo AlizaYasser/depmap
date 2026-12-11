@@ -30,6 +30,7 @@ export class GraphView {
   private idx: Indexes | null = null;
   private marks = { dup: new Set<string>(), cycle: new Set<string>() };
   private lastTap = { id: '', time: 0 };
+  private vulnerable: ReadonlySet<string> = new Set();
 
   private handlers: ViewHandlers;
 
@@ -74,6 +75,16 @@ export class GraphView {
   /** Re-read CSS colours (call after switching light/dark theme). */
   restyle(): void {
     this.cy.style(this.stylesheet());
+  }
+
+  /** Mark packages with known vulnerabilities (drawn red). */
+  setVulnerable(ids: ReadonlySet<string>): void {
+    this.vulnerable = ids;
+    this.cy.batch(() => {
+      this.cy.nodes().forEach((n) => {
+        n.toggleClass('vuln', ids.has(n.data('pid') as string));
+      });
+    });
   }
 
   counts(): { nodes: number; edges: number } {
@@ -190,6 +201,7 @@ export class GraphView {
     if (n.isOptional) classes.push('optional');
     if (this.marks.dup.has(id)) classes.push('dup');
     if (this.marks.cycle.has(id)) classes.push('cycle');
+    if (this.vulnerable.has(id)) classes.push('vuln');
     return {
       group: 'nodes',
       data: {
@@ -262,6 +274,7 @@ export class GraphView {
       { selector: 'node.direct', style: { 'background-color': v('--node-direct') } },
       { selector: 'node.root', style: { 'background-color': v('--node-root'), 'font-size': 12, 'font-weight': 'bold' } },
       { selector: 'node.dev', style: { 'background-color': v('--node-dev') } },
+      { selector: 'node.vuln', style: { 'background-color': v('--mark-vuln') } },
       { selector: 'node.dup', style: { 'border-width': 3, 'border-color': v('--mark-dup') } },
       { selector: 'node.cycle', style: { 'border-width': 3, 'border-color': v('--mark-cycle'), 'border-style': 'double' } },
       {

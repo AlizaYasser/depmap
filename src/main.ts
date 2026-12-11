@@ -1,10 +1,16 @@
 import './style.css';
 import { LockfileError, analyzeLockfile } from './analyze.ts';
 import type { Analysis } from './analyze.ts';
+import { ApiError, describeApiError, mapLimit } from './api/http.ts';
+import { createRegistryClient } from './api/npmRegistry.ts';
+import { SEVERITY_ORDER } from './api/cvss.ts';
+import { createOsvClient } from './api/osv.ts';
 import { renderDetail } from './ui/detailPanel.ts';
 import { $, h } from './ui/dom.ts';
 import { GraphView } from './ui/graphView.ts';
 import type { LayoutName } from './ui/graphView.ts';
+import { newHealth } from './ui/health.ts';
+import type { HealthState } from './ui/health.ts';
 import { buildIndexes } from './ui/indexes.ts';
 import type { Indexes } from './ui/indexes.ts';
 import { computeVisible } from './ui/visible.ts';
@@ -25,12 +31,22 @@ interface Session {
   revealed: Set<string>;
   selected: string | null;
   fileName: string;
+  health: HealthState;
 }
 
 let session: Session | null = null;
 let seq = 0; // guards against overlapping async refreshes
 let hoverLabel = '';
 let lastInfo = '';
+
+// Clients live for the whole page visit, so their in-memory caches survive loading another file.
+const osv = createOsvClient();
+const registry = createRegistryClient();
+/** The Health box in the left panel (rebuilt by renderHealth). */
+let healthBox: HTMLElement = h('div');
+let vulnCheck: HTMLInputElement | null = null;
+/** Max packages looked up automatically on the registry after a scan. */
+const AUTO_REGISTRY_LIMIT = 25;
 
 const left = $('left');
 const detail = $('detail');
@@ -56,7 +72,7 @@ function labelOf(id: string): string {
   return n ? (n.isRoot ? n.name : `${n.name}@${n.version}`) : id;
 }
 
-function toast(message: string, kind: 'info' | 'error' = 'info'): void {
+function toast(message: string, kind: 'info' | 'warn' | 'error' = 'info'): void {
   const el = h('div', { class: `toast ${kind}`, role: kind === 'error' ? 'alert' : 'status' }, h('span', {}, message));
   const close = () => el.remove();
   el.append(h('button', { type: 'button', 'aria-label': 'Dismiss', onclick: close }, '×'));
@@ -130,19 +146,23 @@ function startSession(a: Analysis, fileName: string): void {
     layout: 'fcose',
     revealed: new Set(),
     selected: null,
+    health: newHealth(),
     opts: {
       hideDev: false,
       directOnly: false,
       duplicatesOnly: false,
       cyclesOnly: false,
+      vulnerableOnly: false,
       // Big graphs start collapsed to the first two levels; the slider reveals more.
       depthLimit: total <= SHOW_ALL_BELOW ? maxDepth : Math.min(2, maxDepth),
     },
   };
+  view.setVulnerable(new Set()); // clear red marks left over from a previous file
   $('empty').hidden = true;
   search.disabled = false;
   search.value = '';
   buildSidebar();
+  renderHealth();
   void refresh();
   if (total === 0) toast('This lockfile has no installed packages.');
 }
@@ -155,13 +175,13 @@ function buildSidebar(): void {
   const { stats } = s.a;
   left.hidden = false;
 
-  const check = (label: string, key: 'hideDev' | 'directOnly' | 'duplicatesOnly' | 'cyclesOnly') =>
+  const check = (label: string, key: 'hideDev' | 'directOnly' | 'duplicatesOnly' | 'cyclesOnly' | 'vulnerableOnly') =>
     h('label', { class: 'field check' },
       h('input', {
         type: 'checkbox',
         onchange: (e: Event) => {
           s.opts[key] = (e.target as HTMLInputElement).checked;
-          const focus = s.opts.duplicatesOnly || s.opts.cyclesOnly;
+          const focus = s.opts.duplicatesOnly || s.opts.cyclesOnly || s.opts.vulnerableOnly;
           slider.disabled = focus || stats.maxDepth <= 1;
           void refresh();
         },
@@ -201,6 +221,11 @@ function buildSidebar(): void {
   const legendItem = (color: string, text: string, ring?: string) =>
     h('li', {}, h('span', { class: 'dot', style: `background:${color};${ring ? `box-shadow:0 0 0 2px var(--panel),0 0 0 4px ${ring}` : ''}` }), text);
 
+  const vulnLabel = check('Vulnerable only', 'vulnerableOnly');
+  vulnCheck = vulnLabel.querySelector('input');
+  if (vulnCheck) vulnCheck.disabled = !s.health.scanned;
+  healthBox = h('div', { class: 'health' });
+
   const stat = (k: string, v: number | string) => [h('dt', {}, k), h('dd', {}, typeof v === 'number' ? v.toLocaleString() : v)];
 
   left.replaceChildren(
@@ -217,12 +242,15 @@ function buildSidebar(): void {
       ...stat('Duplicated names', stats.duplicateNames),
       ...stat('Circular groups', stats.cycles),
     ),
+    h('h3', {}, 'Health checks'),
+    healthBox,
     h('h3', {}, 'View'),
     h('label', { class: 'field' }, h('span', {}, 'Depth shown: ', depthText), slider),
     check('Hide devDependencies', 'hideDev'),
     check('Direct dependencies only', 'directOnly'),
     check('Duplicates only', 'duplicatesOnly'),
     check('Cycles only', 'cyclesOnly'),
+    vulnLabel,
     h('label', { class: 'field' }, h('span', { class: 'muted' }, 'Layout'), layoutSelect),
     h('div', { class: 'row' },
       h('button', { type: 'button', onclick: () => void relayout() }, 'Re-layout'),
@@ -234,6 +262,7 @@ function buildSidebar(): void {
       legendItem('var(--node-direct)', 'Direct dependency'),
       legendItem('var(--node-transitive)', 'Transitive dependency'),
       legendItem('var(--node-dev)', 'Dev only'),
+      legendItem('var(--mark-vuln)', 'Known vulnerability'),
       legendItem('var(--node-transitive)', 'Multiple versions installed', 'var(--mark-dup)'),
       legendItem('var(--node-transitive)', 'Part of a cycle', 'var(--mark-cycle)'),
       h('li', {}, h('span', { class: 'muted' }, 'Bigger dot = more dependents')),
@@ -258,7 +287,7 @@ async function refresh(): Promise<void> {
   if (!s) return;
   const mine = ++seq;
   const path = s.selected ? (s.a.paths.shortestPath(s.selected) ?? [s.selected]) : [];
-  const visible = computeVisible(s.a, s.opts, s.revealed, new Set(path));
+  const visible = computeVisible(s.a, s.opts, s.revealed, new Set(path), new Set(s.health.vulns.keys()));
   lastInfo = `Laying out ${visible.size.toLocaleString()} packages…`;
   renderStatus();
   let ms = 0;
@@ -302,7 +331,7 @@ function applySelection(center: boolean): void {
   view.addNodes(path.filter((id) => !view.has(id)));
   view.setPath(path);
   detail.hidden = false;
-  renderDetail(detail, s.a, s.idx, s.selected, { select: (id) => select(id, true), reveal });
+  renderDetail(detail, s.a, s.idx, s.selected, { select: (id) => select(id, true), reveal, checkRegistry: (id) => void checkRegistry([id]) }, s.health);
   if (center) view.centerOn(s.selected);
 }
 
@@ -330,6 +359,112 @@ function expand(id: string): void {
     reveal(targets);
   }
   select(id, false);
+}
+
+// ---------------------------------------------------------------------------
+// online health checks (optional; the app works fully without them)
+
+function renderHealth(): void {
+  const s = session;
+  if (!s) return;
+  const hs = s.health;
+  if (vulnCheck) vulnCheck.disabled = !hs.scanned;
+
+  const button = h('button', { type: 'button', class: hs.scanned ? '' : 'primary', onclick: () => void scanVulnerabilities() },
+    hs.running ? 'Checking…' : hs.scanned ? 'Check again' : 'Check for vulnerabilities');
+  button.disabled = hs.running;
+  const parts: (Node | null)[] = [button];
+
+  if (!hs.scanned) {
+    parts.push(h('p', { class: 'muted small-text' }, 'Sends only package names and versions to api.osv.dev (free, no account). Nothing is sent until you click.'));
+  } else {
+    const total = s.a.stats.totalPackages;
+    if (hs.vulns.size === 0) {
+      parts.push(h('p', {}, `No known vulnerabilities found in ${total.toLocaleString()} packages.`));
+    } else {
+      const counts = new Map<string, number>();
+      for (const list of hs.vulns.values()) counts.set(list[0]!.severity, (counts.get(list[0]!.severity) ?? 0) + 1);
+      parts.push(h('p', {}, h('strong', { class: 'danger' }, `${hs.vulns.size} vulnerable package(s)`), ' (worst severity each):'));
+      parts.push(h('div', { class: 'chips' },
+        ...SEVERITY_ORDER.filter((sev) => counts.has(sev)).map((sev) => h('span', { class: `badge sev-${sev.toLowerCase()}` }, `${counts.get(sev)} ${sev.toLowerCase()}`)),
+      ));
+      const worst = [...hs.vulns].sort((x, y) => SEVERITY_ORDER.indexOf(x[1][0]!.severity) - SEVERITY_ORDER.indexOf(y[1][0]!.severity)).slice(0, 8);
+      parts.push(h('ul', { class: 'items' }, ...worst.map(([id, list]) =>
+        h('li', {}, h('button', { class: 'link', type: 'button', onclick: () => select(id, true) }, labelOf(id)), h('span', { class: 'muted' }, ` ${list[0]!.severity.toLowerCase()}`)))));
+    }
+    const infos = [...hs.registry.values()].filter((i) => !i.notFound);
+    if (infos.length) {
+      const dep = infos.filter((i) => i.deprecated).length;
+      const old = infos.filter((i) => i.possiblyAbandoned).length;
+      parts.push(h('p', { class: 'muted small-text' }, `npm registry (${infos.length} checked): ${dep} deprecated, ${old} possibly abandoned.`));
+    }
+  }
+  healthBox.replaceChildren(...parts.filter((p): p is Node => p !== null));
+}
+
+/** Show a notice for a failed online check, without ever interrupting the rest of the app. */
+function networkNotice(err: unknown): void {
+  if (!(err instanceof ApiError)) console.error(err);
+  toast(describeApiError(err), 'warn');
+}
+
+async function scanVulnerabilities(): Promise<void> {
+  const s = session;
+  if (!s || s.health.running) return;
+  s.health.running = true;
+  renderHealth();
+  try {
+    const refs = s.a.graph.nodes.filter((n) => !n.isRoot).map((n) => ({ name: n.name, version: n.version }));
+    const result = await osv.check(refs);
+    if (session !== s) return; // user opened another file meanwhile
+    s.health.vulns = new Map();
+    for (const n of s.a.graph.nodes) {
+      const list = result.get(`${n.name}@${n.version}`);
+      if (!n.isRoot && list) s.health.vulns.set(n.id, list);
+    }
+    s.health.scanned = true;
+    view.setVulnerable(new Set(s.health.vulns.keys()));
+    // Flagged packages get a registry check too, worst first, capped to stay polite.
+    const flagged = [...s.health.vulns.keys()].slice(0, AUTO_REGISTRY_LIMIT);
+    s.health.running = false;
+    renderHealth();
+    if (s.selected) applySelection(false);
+    void checkRegistry(flagged);
+  } catch (err) {
+    networkNotice(err);
+  } finally {
+    s.health.running = false;
+    if (session === s) renderHealth();
+  }
+}
+
+/** Registry lookups for the given packages (few at a time). Stops at the first network problem. */
+async function checkRegistry(ids: string[]): Promise<void> {
+  const s = session;
+  if (!s) return;
+  const todo = ids.filter((id) => !s.health.registry.has(id) && !s.health.pending.has(id));
+  if (todo.length === 0) return;
+  todo.forEach((id) => s.health.pending.add(id));
+  if (s.selected) applySelection(false);
+  let failed = false;
+  await mapLimit(todo, 4, async (id) => {
+    const n = s.a.graph.nodeById.get(id);
+    if (!n || failed) {
+      s.health.pending.delete(id);
+      return;
+    }
+    try {
+      s.health.registry.set(id, await registry.check(n.name, n.version));
+    } catch (err) {
+      if (!failed) networkNotice(err);
+      failed = true;
+    } finally {
+      s.health.pending.delete(id);
+    }
+  });
+  if (session !== s) return;
+  renderHealth();
+  if (s.selected) applySelection(false);
 }
 
 // ---------------------------------------------------------------------------

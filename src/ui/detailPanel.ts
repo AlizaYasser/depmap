@@ -2,11 +2,13 @@ import type { Analysis } from '../analyze.ts';
 import type { GraphEdge } from '../graph/types.ts';
 import { nameFromPath, parentLocation } from '../parser/resolve.ts';
 import { h } from './dom.ts';
+import type { HealthState } from './health.ts';
 import type { Indexes } from './indexes.ts';
 
 export interface DetailHandlers {
   select(id: string): void;
   reveal(ids: string[]): void;
+  checkRegistry(id: string): void;
 }
 
 const LIST_LIMIT = 40;
@@ -18,6 +20,7 @@ export function renderDetail(
   idx: Indexes,
   id: string,
   handlers: DetailHandlers,
+  health: HealthState,
 ): void {
   const node = a.graph.nodeById.get(id);
   root.replaceChildren();
@@ -59,6 +62,52 @@ export function renderDetail(
       h('dt', {}, 'Depth'), h('dd', {}, node.depth === null ? 'not reachable from the root' : String(node.depth)),
     ),
   );
+
+  // ---- security + registry (online checks, optional) -------------------------
+  if (!node.isRoot) {
+    const security = h('section', {}, h('h3', {}, 'Security (OSV)'));
+    const vulns = health.vulns.get(id);
+    if (!health.scanned) {
+      security.append(h('p', { class: 'muted' }, 'Not checked yet. Use "Check for vulnerabilities" in the left panel.'));
+    } else if (!vulns || vulns.length === 0) {
+      security.append(h('p', {}, 'No known vulnerabilities for this version.'));
+    } else {
+      for (const v of vulns) {
+        security.append(
+          h('div', { class: 'vuln-item' },
+            h('span', { class: `badge sev-${v.severity.toLowerCase()}` }, v.severity.toLowerCase() + (v.score !== null ? ` ${v.score}` : '')),
+            ' ',
+            h('a', { href: v.url, target: '_blank', rel: 'noopener noreferrer' }, v.id),
+            v.summary ? h('p', {}, v.summary) : null,
+          ),
+        );
+      }
+    }
+    root.append(security);
+
+    const registry = h('section', {}, h('h3', {}, 'npm registry'));
+    const info = health.registry.get(id);
+    if (info) {
+      if (info.notFound) registry.append(h('p', { class: 'muted' }, 'Not found on the public npm registry (private, git or local package).'));
+      else {
+        if (info.deprecated) registry.append(h('p', { class: 'danger' }, `Deprecated: ${info.deprecated}`));
+        if (info.latest) registry.append(h('p', {}, `Latest version: ${info.latest}`, info.latestIsNewer ? ' (newer than installed)' : ' (installed is current)'));
+        if (info.yearsSinceModified !== null) {
+          const y = info.yearsSinceModified;
+          registry.append(h('p', {}, `Last changed on the registry: ${y < 1 ? 'less than a year' : `${Math.floor(y)}+ year(s)`} ago`, info.possiblyAbandoned ? h('strong', { class: 'danger' }, ' - possibly abandoned') : null));
+        }
+        if (!info.deprecated && !info.possiblyAbandoned) registry.append(h('p', { class: 'muted' }, 'No deprecation notice.'));
+      }
+    } else if (health.pending.has(id)) {
+      registry.append(h('p', { class: 'muted' }, 'Checking…'));
+    } else {
+      registry.append(
+        h('p', { class: 'muted' }, 'Looks up deprecation and last-update info on registry.npmjs.org.'),
+        h('button', { type: 'button', class: 'small', onclick: () => handlers.checkRegistry(id) }, 'Check npm registry'),
+      );
+    }
+    root.append(registry);
+  }
 
   // ---- why is this installed? ----------------------------------------------
   if (!node.isRoot) {

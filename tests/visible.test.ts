@@ -3,7 +3,7 @@ import { computeVisible } from '../src/ui/visible.ts';
 import type { ViewOptions } from '../src/ui/visible.ts';
 import { fixture } from './helpers.ts';
 
-const base: ViewOptions = { hideDev: false, directOnly: false, duplicatesOnly: false, cyclesOnly: false, depthLimit: 99 };
+const base: ViewOptions = { hideDev: false, directOnly: false, duplicatesOnly: false, cyclesOnly: false, vulnerableOnly: false, depthLimit: 99 };
 const none = new Set<string>();
 const show = (f: string, o: Partial<ViewOptions>, revealed = none, pinned = none) =>
   [...computeVisible(fixture(f), { ...base, ...o }, revealed, pinned)].sort();
@@ -37,6 +37,11 @@ describe('computeVisible', () => {
     expect(show('cycle-v3.json', { cyclesOnly: true })).toEqual([
       '', 'node_modules/a', 'node_modules/b', 'node_modules/c',
     ]);
+  });
+  it('vulnerable only: the flagged packages plus the chain that installs them', () => {
+    const a = fixture('chain-v3.json');
+    const v = [...computeVisible(a, { ...base, vulnerableOnly: true }, none, none, new Set(['node_modules/@s/b']))].sort();
+    expect(v).toEqual(['', 'node_modules/@s/b', 'node_modules/a']);
   });
   it('ignores the depth limit while a focus filter is on', () => {
     expect(show('cycle-v3.json', { cyclesOnly: true, depthLimit: 1 })).toHaveLength(4);
