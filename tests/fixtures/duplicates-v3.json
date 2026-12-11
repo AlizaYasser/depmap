@@ -1,0 +1,10 @@
+{
+  "name": "dups", "version": "1.0.0", "lockfileVersion": 3,
+  "packages": {
+    "": { "name": "dups", "version": "1.0.0", "dependencies": { "a": "^1.0.0", "b": "^1.0.0", "c": "^1.0.0" } },
+    "node_modules/a": { "version": "1.0.0" },
+    "node_modules/b": { "version": "1.0.0", "dependencies": { "a": "^2.0.0" } },
+    "node_modules/b/node_modules/a": { "version": "2.0.0" },
+    "node_modules/c": { "version": "1.0.0", "dependencies": { "a": "^1.0.0" } }
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "name": "mono", "version": "1.0.0", "lockfileVersion": 3,
+  "packages": {
+    "": { "name": "mono", "version": "1.0.0", "workspaces": ["packages/*"] },
+    "node_modules/lib": { "resolved": "packages/lib", "link": true },
+    "packages/lib": { "name": "lib", "version": "0.1.0", "dependencies": { "x": "^1.0.0" } },
+    "packages/lib/node_modules/x": { "version": "1.0.0" }
+  }
+}

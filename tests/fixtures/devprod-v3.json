@@ -1,0 +1,16 @@
+{
+  "name": "devprod", "version": "1.0.0", "lockfileVersion": 3,
+  "packages": {
+    "": {
+      "name": "devprod", "version": "1.0.0",
+      "dependencies": { "p": "^1.0.0" },
+      "devDependencies": { "t": "^1.0.0" },
+      "optionalDependencies": { "o": "^1.0.0" }
+    },
+    "node_modules/p": { "version": "1.0.0", "dependencies": { "q": "^1.0.0" } },
+    "node_modules/q": { "version": "1.0.0" },
+    "node_modules/t": { "version": "1.0.0", "dev": true, "dependencies": { "q": "^1.0.0", "u": "^1.0.0" } },
+    "node_modules/u": { "version": "1.0.0", "dev": true },
+    "node_modules/o": { "version": "1.0.0", "optional": true }
+  }
+}
