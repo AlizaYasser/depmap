@@ -1,0 +1,437 @@
+import './style.css';
+import { LockfileError, analyzeLockfile } from './analyze.ts';
+import type { Analysis } from './analyze.ts';
+import { renderDetail } from './ui/detailPanel.ts';
+import { $, h } from './ui/dom.ts';
+import { GraphView } from './ui/graphView.ts';
+import type { LayoutName } from './ui/graphView.ts';
+import { buildIndexes } from './ui/indexes.ts';
+import type { Indexes } from './ui/indexes.ts';
+import { computeVisible } from './ui/visible.ts';
+import type { ViewOptions } from './ui/visible.ts';
+import mediumUrl from '../test-data/medium-tooling-v3.json?url';
+import largeUrl from '../test-data/large-react-scripts-v3.json?url';
+
+const MAX_FILE_BYTES = 150 * 1024 * 1024;
+/** Graphs up to this size are drawn completely on load; bigger ones start collapsed. */
+const SHOW_ALL_BELOW = 300;
+
+interface Session {
+  a: Analysis;
+  idx: Indexes;
+  opts: ViewOptions;
+  layout: LayoutName;
+  /** Packages the user expanded by double-click / "Show on graph". */
+  revealed: Set<string>;
+  selected: string | null;
+  fileName: string;
+}
+
+let session: Session | null = null;
+let seq = 0; // guards against overlapping async refreshes
+let hoverLabel = '';
+let lastInfo = '';
+
+const left = $('left');
+const detail = $('detail');
+const status = $('status');
+const search = $<HTMLInputElement>('search');
+const suggest = $('suggest');
+
+const view = new GraphView($('cy'), {
+  onSelect: (id) => select(id, false),
+  onExpand: (id) => expand(id),
+  onHover: (id) => {
+    hoverLabel = id !== null && session ? labelOf(id) : '';
+    renderStatus();
+  },
+});
+new ResizeObserver(() => requestAnimationFrame(() => view.resize())).observe($('cy'));
+
+// ---------------------------------------------------------------------------
+// helpers
+
+function labelOf(id: string): string {
+  const n = session?.a.graph.nodeById.get(id);
+  return n ? (n.isRoot ? n.name : `${n.name}@${n.version}`) : id;
+}
+
+function toast(message: string, kind: 'info' | 'error' = 'info'): void {
+  const el = h('div', { class: `toast ${kind}`, role: kind === 'error' ? 'alert' : 'status' }, h('span', {}, message));
+  const close = () => el.remove();
+  el.append(h('button', { type: 'button', 'aria-label': 'Dismiss', onclick: close }, '×'));
+  $('toasts').append(el);
+  setTimeout(close, kind === 'info' ? 6000 : 15000);
+}
+
+function renderStatus(): void {
+  status.hidden = !session;
+  if (!session) return;
+  status.textContent = hoverLabel ? `${lastInfo}  ·  ${hoverLabel}` : lastInfo;
+}
+
+function updateInfo(layoutMs?: number): void {
+  if (!session) return;
+  const c = view.counts();
+  const total = session.a.stats.totalPackages;
+  lastInfo =
+    `Showing ${(c.nodes - 1).toLocaleString()} of ${total.toLocaleString()} packages, ${c.edges.toLocaleString()} links` +
+    (layoutMs !== undefined ? ` (layout ${Math.round(layoutMs)} ms)` : '') +
+    '. Click a package for its details; double-click to reveal its dependencies.';
+  renderStatus();
+}
+
+// ---------------------------------------------------------------------------
+// loading files
+
+async function loadText(text: string, fileName: string): Promise<void> {
+  try {
+    const a = analyzeLockfile(text);
+    startSession(a, fileName);
+  } catch (err) {
+    if (err instanceof LockfileError) {
+      toast(`Could not open ${fileName}: ${err.message}`, 'error');
+    } else {
+      console.error(err);
+      toast(`Could not analyze ${fileName}: something unexpected went wrong. Is it a complete package-lock.json?`, 'error');
+    }
+  }
+}
+
+async function loadFile(file: File): Promise<void> {
+  if (file.size > MAX_FILE_BYTES) {
+    toast(`${file.name} is ${(file.size / 1048576).toFixed(0)} MB, which is too large for the browser to handle comfortably.`, 'error');
+    return;
+  }
+  try {
+    await loadText(await file.text(), file.name);
+  } catch {
+    toast(`Could not read ${file.name}.`, 'error');
+  }
+}
+
+async function loadExample(url: string, name: string): Promise<void> {
+  try {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(String(res.status));
+    await loadText(await res.text(), name);
+  } catch {
+    toast('Could not load the example file. Check your connection and try again.', 'error');
+  }
+}
+
+function startSession(a: Analysis, fileName: string): void {
+  const total = a.stats.totalPackages;
+  const maxDepth = Math.max(1, a.stats.maxDepth);
+  session = {
+    a,
+    idx: buildIndexes(a.graph),
+    fileName,
+    layout: 'fcose',
+    revealed: new Set(),
+    selected: null,
+    opts: {
+      hideDev: false,
+      directOnly: false,
+      duplicatesOnly: false,
+      cyclesOnly: false,
+      // Big graphs start collapsed to the first two levels; the slider reveals more.
+      depthLimit: total <= SHOW_ALL_BELOW ? maxDepth : Math.min(2, maxDepth),
+    },
+  };
+  $('empty').hidden = true;
+  search.disabled = false;
+  search.value = '';
+  buildSidebar();
+  void refresh();
+  if (total === 0) toast('This lockfile has no installed packages.');
+}
+
+// ---------------------------------------------------------------------------
+// sidebar: summary, view controls, legend
+
+function buildSidebar(): void {
+  const s = session!;
+  const { stats } = s.a;
+  left.hidden = false;
+
+  const check = (label: string, key: 'hideDev' | 'directOnly' | 'duplicatesOnly' | 'cyclesOnly') =>
+    h('label', { class: 'field check' },
+      h('input', {
+        type: 'checkbox',
+        onchange: (e: Event) => {
+          s.opts[key] = (e.target as HTMLInputElement).checked;
+          const focus = s.opts.duplicatesOnly || s.opts.cyclesOnly;
+          slider.disabled = focus || stats.maxDepth <= 1;
+          void refresh();
+        },
+      }),
+      label,
+    );
+
+  const depthText = h('span', {});
+  const setDepthText = () => {
+    depthText.textContent = s.opts.depthLimit >= stats.maxDepth ? 'all' : `≤ ${s.opts.depthLimit}`;
+  };
+  let timer: number | undefined;
+  const slider = h('input', {
+    type: 'range', min: 1, max: Math.max(1, stats.maxDepth), step: 1, value: s.opts.depthLimit,
+    'aria-label': 'Maximum depth to show',
+    oninput: (e: Event) => {
+      s.opts.depthLimit = Number((e.target as HTMLInputElement).value);
+      setDepthText();
+      clearTimeout(timer);
+      timer = window.setTimeout(() => void refresh(), 200); // wait until dragging pauses
+    },
+  });
+  slider.disabled = stats.maxDepth <= 1;
+  setDepthText();
+
+  const layoutSelect = h('select', {
+    'aria-label': 'Layout',
+    onchange: (e: Event) => {
+      s.layout = (e.target as HTMLSelectElement).value as LayoutName;
+      void refresh();
+    },
+  },
+    h('option', { value: 'fcose' }, 'Force-directed (fcose)'),
+    h('option', { value: 'layers' }, 'Layers (fast, by depth)'),
+  );
+
+  const legendItem = (color: string, text: string, ring?: string) =>
+    h('li', {}, h('span', { class: 'dot', style: `background:${color};${ring ? `box-shadow:0 0 0 2px var(--panel),0 0 0 4px ${ring}` : ''}` }), text);
+
+  const stat = (k: string, v: number | string) => [h('dt', {}, k), h('dd', {}, typeof v === 'number' ? v.toLocaleString() : v)];
+
+  left.replaceChildren(
+    h('h3', {}, 'File'),
+    h('p', { class: 'mono' }, s.fileName),
+    h('p', { class: 'muted small-text' }, `${s.a.graph.nodeById.get('')?.name ?? ''} · lockfileVersion ${s.a.graph.lockfileVersion}`),
+    h('h3', {}, 'Summary'),
+    h('dl', { class: 'stats' },
+      ...stat('Total packages', stats.totalPackages),
+      ...stat('Direct', stats.direct),
+      ...stat('Transitive', stats.transitive),
+      ...stat('Dev only', stats.devOnly),
+      ...stat('Max depth', stats.maxDepth),
+      ...stat('Duplicated names', stats.duplicateNames),
+      ...stat('Circular groups', stats.cycles),
+    ),
+    h('h3', {}, 'View'),
+    h('label', { class: 'field' }, h('span', {}, 'Depth shown: ', depthText), slider),
+    check('Hide devDependencies', 'hideDev'),
+    check('Direct dependencies only', 'directOnly'),
+    check('Duplicates only', 'duplicatesOnly'),
+    check('Cycles only', 'cyclesOnly'),
+    h('label', { class: 'field' }, h('span', { class: 'muted' }, 'Layout'), layoutSelect),
+    h('div', { class: 'row' },
+      h('button', { type: 'button', onclick: () => void relayout() }, 'Re-layout'),
+      h('button', { type: 'button', onclick: () => view.fit() }, 'Fit to screen'),
+    ),
+    h('h3', {}, 'Legend'),
+    h('ul', { class: 'legend' },
+      legendItem('var(--node-root)', 'Your project'),
+      legendItem('var(--node-direct)', 'Direct dependency'),
+      legendItem('var(--node-transitive)', 'Transitive dependency'),
+      legendItem('var(--node-dev)', 'Dev only'),
+      legendItem('var(--node-transitive)', 'Multiple versions installed', 'var(--mark-dup)'),
+      legendItem('var(--node-transitive)', 'Part of a cycle', 'var(--mark-cycle)'),
+      h('li', {}, h('span', { class: 'muted' }, 'Bigger dot = more dependents')),
+    ),
+    s.a.graph.warnings.length || stats.unreachable
+      ? h('details', { class: 'warnings' },
+          h('summary', {}, `Notes (${s.a.graph.warnings.length + (stats.unreachable ? 1 : 0)})`),
+          h('ul', {},
+            ...(stats.unreachable ? [h('li', {}, `${stats.unreachable} installed package(s) are not reachable from the project root.`)] : []),
+            ...s.a.graph.warnings.map((w) => h('li', {}, w)),
+          ),
+        )
+      : h('span'),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// drawing + selection
+
+async function refresh(): Promise<void> {
+  const s = session;
+  if (!s) return;
+  const mine = ++seq;
+  const path = s.selected ? (s.a.paths.shortestPath(s.selected) ?? [s.selected]) : [];
+  const visible = computeVisible(s.a, s.opts, s.revealed, new Set(path));
+  lastInfo = `Laying out ${visible.size.toLocaleString()} packages…`;
+  renderStatus();
+  let ms = 0;
+  try {
+    ms = await view.render(s.a, s.idx, visible, s.layout);
+  } catch (err) {
+    console.error(err);
+    toast('The graph layout failed, so a simpler layout was used instead.', 'error');
+    try {
+      ms = await view.render(s.a, s.idx, visible, 'layers');
+    } catch {
+      return;
+    }
+  }
+  if (mine !== seq) return; // a newer refresh superseded this one
+  if (visible.size <= 1 && s.a.stats.totalPackages > 0) {
+    toast('No packages match the current filters.');
+  }
+  applySelection(false);
+  updateInfo(ms);
+}
+
+async function relayout(): Promise<void> {
+  if (!session) return;
+  lastInfo = 'Laying out…';
+  renderStatus();
+  await view.relayout(session.layout);
+  updateInfo();
+}
+
+/** Apply highlight + side panel for the current selection. */
+function applySelection(center: boolean): void {
+  const s = session;
+  if (!s) return;
+  if (s.selected === null) {
+    view.setPath(null);
+    detail.hidden = true;
+    return;
+  }
+  const path = s.a.paths.shortestPath(s.selected) ?? [s.selected];
+  view.addNodes(path.filter((id) => !view.has(id)));
+  view.setPath(path);
+  detail.hidden = false;
+  renderDetail(detail, s.a, s.idx, s.selected, { select: (id) => select(id, true), reveal });
+  if (center) view.centerOn(s.selected);
+}
+
+function select(id: string | null, center: boolean): void {
+  if (!session) return;
+  session.selected = id;
+  applySelection(center);
+  updateInfo();
+}
+
+function reveal(ids: string[]): void {
+  if (!session) return;
+  for (const id of ids) session.revealed.add(id);
+  view.addNodes(ids);
+  if (session.selected) applySelection(false);
+  updateInfo();
+}
+
+function expand(id: string): void {
+  if (!session) return;
+  const targets = (session.idx.out.get(id) ?? []).map((e) => e.to);
+  if (targets.length === 0) {
+    toast(`${labelOf(id)} has no dependencies.`);
+  } else {
+    reveal(targets);
+  }
+  select(id, false);
+}
+
+// ---------------------------------------------------------------------------
+// search
+
+let matches: { id: string; text: string; path: string }[] = [];
+let active = 0;
+
+function updateSuggestions(): void {
+  const s = session;
+  const q = search.value.trim().toLowerCase();
+  if (!s || q === '') {
+    suggest.hidden = true;
+    return;
+  }
+  const scored: { id: string; text: string; path: string; rank: number }[] = [];
+  for (const n of s.a.graph.nodes) {
+    if (n.isRoot) continue;
+    const name = n.name.toLowerCase();
+    const at = name.indexOf(q);
+    if (at < 0) continue;
+    scored.push({ id: n.id, text: `${n.name}@${n.version}`, path: n.id, rank: (at === 0 ? 0 : 1) * 1000 + n.name.length });
+  }
+  scored.sort((x, y) => x.rank - y.rank || x.text.localeCompare(y.text));
+  matches = scored.slice(0, 8);
+  active = 0;
+  suggest.replaceChildren(
+    ...(matches.length
+      ? matches.map((m, i) =>
+          h('li', { role: 'option', 'aria-selected': i === active, onmousedown: (e: Event) => { e.preventDefault(); choose(m.id); } },
+            h('span', {}, m.text),
+            h('span', { class: 'path' }, m.path.split('node_modules/').length > 2 ? 'nested' : ''),
+          ))
+      : [h('li', { class: 'muted' }, `No package matches "${search.value.trim()}"`)]),
+  );
+  suggest.hidden = false;
+}
+
+function choose(id: string): void {
+  suggest.hidden = true;
+  search.blur();
+  select(id, true);
+}
+
+function markActive(): void {
+  [...suggest.children].forEach((li, i) => li.setAttribute('aria-selected', String(i === active)));
+}
+
+search.addEventListener('input', updateSuggestions);
+search.addEventListener('focus', updateSuggestions);
+search.addEventListener('blur', () => setTimeout(() => (suggest.hidden = true), 100));
+search.addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    if (matches.length) active = (active + (e.key === 'ArrowDown' ? 1 : matches.length - 1)) % matches.length;
+    markActive();
+  } else if (e.key === 'Enter') {
+    const m = matches[active];
+    if (m && !suggest.hidden) choose(m.id);
+  } else if (e.key === 'Escape') {
+    suggest.hidden = true;
+    search.blur();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// upload: file picker, drag and drop, examples
+
+const fileInput = $<HTMLInputElement>('file');
+$('btn-open').addEventListener('click', () => fileInput.click());
+fileInput.addEventListener('change', () => {
+  const f = fileInput.files?.[0];
+  if (f) void loadFile(f);
+  fileInput.value = ''; // allow re-opening the same file
+});
+$('btn-ex-medium').addEventListener('click', () => void loadExample(mediumUrl, 'example: eslint + vitest + typescript'));
+$('btn-ex-large').addEventListener('click', () => void loadExample(largeUrl, 'example: react-scripts'));
+
+const drop = $('drop');
+const hasFiles = (e: DragEvent) => e.dataTransfer?.types.includes('Files') === true;
+window.addEventListener('dragenter', (e) => { if (hasFiles(e)) drop.hidden = false; });
+window.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+window.addEventListener('dragleave', (e) => { if (e.relatedTarget === null) drop.hidden = true; });
+window.addEventListener('drop', (e) => {
+  e.preventDefault();
+  drop.hidden = true;
+  const f = e.dataTransfer?.files[0];
+  if (f) void loadFile(f);
+});
+
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && document.activeElement === document.body) select(null, false);
+});
+
+// Last line of defence: the app should never white-screen.
+window.addEventListener('error', (e) => {
+  // Browsers fire this harmless notice when a layout change settles; not a real error.
+  if (e.message.startsWith('ResizeObserver loop')) return;
+  console.error(e.error ?? e.message);
+  toast('Something went wrong. You can keep using the app or reload the page.', 'error');
+});
+window.addEventListener('unhandledrejection', (e) => {
+  console.error(e.reason);
+  toast('Something went wrong. You can keep using the app or reload the page.', 'error');
+});

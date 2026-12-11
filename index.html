@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="DepMap: see why every package in your package-lock.json is installed. Runs entirely in your browser." />
+    <title>DepMap – dependency tree visualizer</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='7' r='4' fill='%232563eb'/%3E%3Ccircle cx='7' cy='24' r='4' fill='%2394a3b8'/%3E%3Ccircle cx='25' cy='24' r='4' fill='%2394a3b8'/%3E%3Cpath d='M16 7L7 24M16 7l9 17' stroke='%2394a3b8' stroke-width='2'/%3E%3C/svg%3E" />
+  </head>
+  <body>
+    <header class="topbar">
+      <h1>DepMap</h1>
+      <div class="search">
+        <input id="search" type="search" placeholder="Search packages…" autocomplete="off" aria-label="Search packages" disabled />
+        <ul id="suggest" class="suggest" hidden></ul>
+      </div>
+      <div class="actions">
+        <button id="btn-open" type="button" class="primary">Open package-lock.json</button>
+        <button id="btn-ex-medium" type="button">Example: 200 packages</button>
+        <button id="btn-ex-large" type="button">Example: 1,300 packages</button>
+        <input id="file" type="file" accept=".json,application/json" hidden />
+      </div>
+    </header>
+
+    <main>
+      <aside id="left" class="sidebar" aria-label="Summary and filters" hidden></aside>
+
+      <section class="stage">
+        <div id="cy" aria-label="Dependency graph"></div>
+        <div id="empty" class="empty">
+          <h2>See why every package is in your node_modules</h2>
+          <p>Drop a <code>package-lock.json</code> anywhere on this page, or use the buttons above.<br />
+            Everything is parsed in your browser; your file never leaves your computer.</p>
+          <p class="muted">Supports lockfileVersion 1, 2 and 3.</p>
+        </div>
+        <div id="status" class="status" hidden></div>
+        <div id="toasts" class="toasts" aria-live="polite"></div>
+      </section>
+
+      <aside id="detail" class="detail" aria-label="Package details" hidden></aside>
+    </main>
+
+    <div id="drop" class="drop-overlay" hidden>Drop package-lock.json to analyze it</div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

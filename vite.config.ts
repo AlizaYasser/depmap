@@ -4,6 +4,8 @@ import { defineConfig } from 'vitest/config';
 // site from https://<user>.github.io/depmap/ (not from the domain root).
 export default defineConfig({
   base: '/depmap/',
+  // Cytoscape + the fcose layout make the bundle ~600 kB; that is expected.
+  build: { chunkSizeWarningLimit: 700 },
   test: {
     include: ['tests/**/*.test.ts'],
   },
