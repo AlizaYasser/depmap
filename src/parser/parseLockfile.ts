@@ -27,6 +27,7 @@ function toRawPackage(path: string, e: Json): RawPackage {
     version: typeof e.version === 'string' ? e.version : '0.0.0',
     dev: e.dev === true,
     optional: e.optional === true,
+    extraneous: e.extraneous === true,
     link: e.link === true,
     dependencies: stringMap(e.dependencies),
     devDependencies: stringMap(e.devDependencies),
@@ -48,12 +49,18 @@ function fromPackagesMap(data: Json, version: 2 | 3): RawLockfile {
     );
   }
   const packages = new Map<string, RawPackage>();
+  const warnings: string[] = [];
   let root: RawPackage | undefined;
+  let extraneous = 0;
   for (const [path, entry] of Object.entries(map)) {
     if (!isObject(entry)) continue;
     const pkg = toRawPackage(path, entry);
     if (path === '') root = pkg;
+    else if (pkg.extraneous) extraneous++; // npm does not install these, so nothing can depend on them
     else packages.set(path, pkg);
+  }
+  if (extraneous > 0) {
+    warnings.push(`${extraneous} extraneous package(s) marked by npm as not installed were ignored.`);
   }
   const rootEntry = isObject(map['']) ? map[''] : {};
   const name =
@@ -67,7 +74,7 @@ function fromPackagesMap(data: Json, version: 2 | 3): RawLockfile {
     root: root ?? toRawPackage('', {}),
     packages,
     rootInferred: false,
-    warnings: [],
+    warnings,
   };
   if (name) lock.name = name;
   if (typeof rootEntry.version === 'string') lock.version = rootEntry.version;

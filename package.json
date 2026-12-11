@@ -8,7 +8,10 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "bench": "node scripts/bench.ts",
+    "crosscheck": "node scripts/crosscheck.ts",
+    "gen-test-data": "bash scripts/gen-test-data.sh"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
@@ -19,5 +22,9 @@
   "dependencies": {
     "cytoscape": "^3.35.1",
     "cytoscape-fcose": "^2.2.0"
-  }
+  },
+  "engines": {
+    "node": "^22.12.0 || >=24.0.0"
+  },
+  "description": "Visualize why every package in a package-lock.json is installed. Runs in the browser."
 }

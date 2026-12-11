@@ -132,6 +132,19 @@ describe('workspaces', () => {
   });
 });
 
+describe('extraneous entries', () => {
+  const a = fixture('extraneous-v3.json');
+  it('ignores packages npm marks as extraneous (they are not installed)', () => {
+    expect(a.graph.nodes.map((n) => n.id)).toEqual(['', 'node_modules/a', 'node_modules/b']);
+    expect(a.graph.warnings.join(' ')).toMatch(/2 extraneous/);
+  });
+  it('does not resolve dependencies to an extraneous copy', () => {
+    // a's peer dependency must land on the hoisted b@1, not the extraneous nested b@2
+    expect(edgeSet(a).has('node_modules/a -> node_modules/b')).toBe(true);
+    expect(a.graph.nodes.some((n) => n.version === '2.0.0')).toBe(false);
+  });
+});
+
 describe('robustness', () => {
   it('allShortestPaths returns every equally short route', () => {
     const a = fixture('duplicates-v3.json');

@@ -21,6 +21,8 @@ export interface RawPackage {
   version: string;
   dev: boolean;
   optional: boolean;
+  /** npm marks leftovers that are not installed as "extraneous"; we ignore them. */
+  extraneous: boolean;
   /** v2/v3: entry is a symlink; `resolved` is the path of its target. */
   link: boolean;
   resolved?: string;

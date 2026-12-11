@@ -3,21 +3,44 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="DepMap: see why every package in your package-lock.json is installed. Runs entirely in your browser." />
+    <meta name="description" content="DepMap shows why every package in your package-lock.json is installed. Find duplicates, cycles and vulnerable dependencies. Runs entirely in your browser." />
+    <meta name="color-scheme" content="light dark" />
     <title>DepMap – dependency tree visualizer</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='7' r='4' fill='%232563eb'/%3E%3Ccircle cx='7' cy='24' r='4' fill='%2394a3b8'/%3E%3Ccircle cx='25' cy='24' r='4' fill='%2394a3b8'/%3E%3Cpath d='M16 7L7 24M16 7l9 17' stroke='%2394a3b8' stroke-width='2'/%3E%3C/svg%3E" />
+    <script>
+      // Set the theme before first paint to avoid a light flash in dark mode.
+      try {
+        var t = localStorage.getItem('depmap-theme');
+        if (!t) t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        document.documentElement.dataset.theme = t;
+      } catch (e) {}
+    </script>
   </head>
   <body>
     <header class="topbar">
-      <h1>DepMap</h1>
+      <a class="brand" href="./" aria-label="DepMap home">
+        <svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true">
+          <path d="M16 7L7 24M16 7l9 17" stroke="currentColor" stroke-opacity=".35" stroke-width="2" fill="none" />
+          <circle cx="16" cy="7" r="4.5" fill="#2563eb" />
+          <circle cx="7" cy="24" r="4" fill="currentColor" fill-opacity=".45" />
+          <circle cx="25" cy="24" r="4" fill="currentColor" fill-opacity=".45" />
+        </svg>
+        <span>DepMap</span>
+      </a>
       <div class="search">
         <input id="search" type="search" placeholder="Search packages…" autocomplete="off" aria-label="Search packages" disabled />
         <ul id="suggest" class="suggest" hidden></ul>
       </div>
       <div class="actions">
-        <button id="btn-open" type="button" class="primary">Open package-lock.json</button>
-        <button id="btn-ex-medium" type="button">Example: 200 packages</button>
-        <button id="btn-ex-large" type="button">Example: 1,300 packages</button>
+        <button id="btn-open" type="button" class="primary">Open lockfile</button>
+        <button id="btn-png" type="button" disabled title="Download the graph as an image">Export PNG</button>
+        <button id="btn-json" type="button" disabled title="Download the full analysis as JSON">Export JSON</button>
+        <button id="btn-copy" type="button" disabled title="Copy a short text summary to share">Copy summary</button>
+        <button id="btn-theme" type="button" class="icon" aria-label="Switch between light and dark mode" title="Toggle dark mode">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
+          </svg>
+        </button>
         <input id="file" type="file" accept=".json,application/json" hidden />
       </div>
     </header>
@@ -27,11 +50,26 @@
 
       <section class="stage">
         <div id="cy" aria-label="Dependency graph"></div>
-        <div id="empty" class="empty">
-          <h2>See why every package is in your node_modules</h2>
-          <p>Drop a <code>package-lock.json</code> anywhere on this page, or use the buttons above.<br />
-            Everything is parsed in your browser; your file never leaves your computer.</p>
-          <p class="muted">Supports lockfileVersion 1, 2 and 3.</p>
+        <div id="empty" class="landing">
+          <div class="landing-inner">
+            <h1>See why every package is in your project</h1>
+            <p class="lead">Drop in a <code>package-lock.json</code> to explore your dependency tree: what pulled each package in, what is duplicated, and what is vulnerable.</p>
+            <button id="dropzone" type="button" class="dropzone">
+              <strong>Drop package-lock.json here</strong>
+              <span>or click to choose a file</span>
+            </button>
+            <p class="privacy">Your file is analyzed in your browser and never uploaded.</p>
+            <ul class="features">
+              <li><strong>Why is this here?</strong> Click any package to see the chain from your project that installed it.</li>
+              <li><strong>Duplicates and cycles</strong> Spot packages installed at several versions and circular dependencies.</li>
+              <li><strong>Vulnerabilities</strong> Optional check against the OSV database, with severity and advisory links.</li>
+            </ul>
+            <details class="help">
+              <summary>Where do I find package-lock.json?</summary>
+              <p>It sits next to <code>package.json</code> in your project folder (supports lockfileVersion 1, 2 and 3). No lockfile yet? Create one without installing anything:</p>
+              <pre><code>npm install --package-lock-only</code></pre>
+            </details>
+          </div>
         </div>
         <div id="status" class="status" hidden></div>
         <div id="toasts" class="toasts" aria-live="polite"></div>

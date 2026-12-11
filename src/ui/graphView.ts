@@ -166,10 +166,14 @@ export class GraphView {
     });
   }
 
-  centerOn(id: string): void {
-    const n = this.cy.getElementById(nid(id));
-    if (n.empty()) return;
-    this.cy.animate({ center: { eles: n }, zoom: Math.max(this.cy.zoom(), 0.9) }, { duration: 200 });
+  /** Zoom so the whole root -> package chain is visible (but never zoom in too far). */
+  focusPath(path: readonly string[]): void {
+    let eles = this.cy.collection();
+    for (const id of path) eles = eles.union(this.cy.getElementById(nid(id)));
+    if (eles.empty()) return;
+    this.cy.stop();
+    this.cy.animate({ fit: { eles, padding: 70 } }, { duration: 250 });
+    if (path.length === 1) this.cy.animate({ zoom: Math.min(1, this.cy.zoom()) }, { duration: 0 });
   }
 
   fit(): void {
@@ -182,7 +186,7 @@ export class GraphView {
 
   /** PNG of the current view (used by export in a later phase). */
   png(scale = 2): string {
-    return this.cy.png({ full: true, scale, bg: getComputedStyle(document.documentElement).getPropertyValue('--bg').trim() || '#ffffff' });
+    return this.cy.png({ full: true, scale, maxWidth: 4000, maxHeight: 4000, bg: getComputedStyle(document.documentElement).getPropertyValue('--bg').trim() || '#ffffff' });
   }
 
   resize(): void {

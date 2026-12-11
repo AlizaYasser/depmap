@@ -5,6 +5,7 @@ import { ApiError, describeApiError, mapLimit } from './api/http.ts';
 import { createRegistryClient } from './api/npmRegistry.ts';
 import { SEVERITY_ORDER } from './api/cvss.ts';
 import { createOsvClient } from './api/osv.ts';
+import { buildReport, buildSummaryText } from './export/report.ts';
 import { renderDetail } from './ui/detailPanel.ts';
 import { $, h } from './ui/dom.ts';
 import { GraphView } from './ui/graphView.ts';
@@ -15,8 +16,6 @@ import { buildIndexes } from './ui/indexes.ts';
 import type { Indexes } from './ui/indexes.ts';
 import { computeVisible } from './ui/visible.ts';
 import type { ViewOptions } from './ui/visible.ts';
-import mediumUrl from '../test-data/medium-tooling-v3.json?url';
-import largeUrl from '../test-data/large-react-scripts-v3.json?url';
 
 const MAX_FILE_BYTES = 150 * 1024 * 1024;
 /** Graphs up to this size are drawn completely on load; bigger ones start collapsed. */
@@ -126,16 +125,6 @@ async function loadFile(file: File): Promise<void> {
   }
 }
 
-async function loadExample(url: string, name: string): Promise<void> {
-  try {
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(String(res.status));
-    await loadText(await res.text(), name);
-  } catch {
-    toast('Could not load the example file. Check your connection and try again.', 'error');
-  }
-}
-
 function startSession(a: Analysis, fileName: string): void {
   const total = a.stats.totalPackages;
   const maxDepth = Math.max(1, a.stats.maxDepth);
@@ -161,6 +150,7 @@ function startSession(a: Analysis, fileName: string): void {
   $('empty').hidden = true;
   search.disabled = false;
   search.value = '';
+  for (const id of ['btn-png', 'btn-json', 'btn-copy']) $<HTMLButtonElement>(id).disabled = false;
   buildSidebar();
   renderHealth();
   void refresh();
@@ -331,8 +321,9 @@ function applySelection(center: boolean): void {
   view.addNodes(path.filter((id) => !view.has(id)));
   view.setPath(path);
   detail.hidden = false;
+  view.resize(); // the panel just changed the canvas width; measure before fitting
   renderDetail(detail, s.a, s.idx, s.selected, { select: (id) => select(id, true), reveal, checkRegistry: (id) => void checkRegistry([id]) }, s.health);
-  if (center) view.centerOn(s.selected);
+  if (center) view.focusPath(path);
 }
 
 function select(id: string | null, center: boolean): void {
@@ -540,8 +531,80 @@ fileInput.addEventListener('change', () => {
   if (f) void loadFile(f);
   fileInput.value = ''; // allow re-opening the same file
 });
-$('btn-ex-medium').addEventListener('click', () => void loadExample(mediumUrl, 'example: eslint + vitest + typescript'));
-$('btn-ex-large').addEventListener('click', () => void loadExample(largeUrl, 'example: react-scripts'));
+$('dropzone').addEventListener('click', () => fileInput.click());
+
+// ---------------------------------------------------------------------------
+// exports, sharing, theme
+
+function download(filename: string, href: string): void {
+  const a = h('a', { href, download: filename });
+  document.body.append(a);
+  a.click();
+  a.remove();
+}
+
+const baseName = () => (session?.fileName ?? 'depmap').replace(/\.json$/i, '').replace(/[^\w.-]+/g, '_');
+
+$('btn-png').addEventListener('click', () => {
+  if (!session) return;
+  try {
+    download(`${baseName()}-graph.png`, view.png());
+  } catch (err) {
+    console.error(err);
+    toast('The graph is too large to export as one image. Try a smaller view (lower the depth or use a filter).', 'error');
+  }
+});
+
+$('btn-json').addEventListener('click', () => {
+  if (!session) return;
+  const report = buildReport(session.a, session.health, session.fileName);
+  const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }));
+  download(`${baseName()}-analysis.json`, url);
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+});
+
+$('btn-copy').addEventListener('click', async () => {
+  if (!session) return;
+  const ok = await copyText(buildSummaryText(session.a, session.health, session.fileName));
+  if (ok) toast('Summary copied to the clipboard.');
+  else toast('Could not copy automatically. Use "Export JSON" instead.', 'error');
+});
+
+/** Clipboard API first; the older execCommand route as a fallback. */
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    /* permission denied or insecure context: try the fallback */
+  }
+  const box = h('textarea', { 'aria-hidden': 'true', style: 'position:fixed;opacity:0;top:0' });
+  box.value = text;
+  document.body.append(box);
+  box.select();
+  try {
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    box.remove();
+  }
+}
+
+function setTheme(theme: 'light' | 'dark'): void {
+  document.documentElement.dataset.theme = theme;
+  try {
+    localStorage.setItem('depmap-theme', theme);
+  } catch {
+    /* private mode: the choice just will not persist */
+  }
+  $('btn-theme').setAttribute('aria-pressed', String(theme === 'dark'));
+  view.restyle(); // the graph reads its colours from CSS variables
+}
+$('btn-theme').setAttribute('aria-pressed', String(document.documentElement.dataset.theme === 'dark'));
+$('btn-theme').addEventListener('click', () =>
+  setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'),
+);
 
 const drop = $('drop');
 const hasFiles = (e: DragEvent) => e.dataTransfer?.types.includes('Files') === true;
